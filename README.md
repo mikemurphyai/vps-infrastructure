@@ -610,6 +610,29 @@ on the VPS:
       `/docker/uptime-kuma/kuma.db.bak.<timestamp>`. Verified live —
       monitor id 23 is passing (`200 - OK`).
 
+- [ ] Backup alert channel — on 2026-10-26 Telegram throttled
+      @mikekuma_bot (HTTP 429 on every send) and, since Kuma doesn't
+      retry, alerts were silently lost; it cleared on its own (verified
+      2026-11-19). Telegram is still the only channel. ntfy was tried and
+      removed the same day (didn't want another phone app); email via
+      SMTP is the remaining option.
+
+### Search engines
+
+- [x] Keep every app out of search results (2026-11-19) — Google Search
+      Console was reporting indexing errors for imurph.com, which only
+      hosts VPS tools. Traefik now loads a file provider
+      (`docker/traefik/dynamic/`, mounted read-only, watched) and applies
+      `noindex@file` to the whole `websecure` entrypoint, so every router
+      (current and future) sends `X-Robots-Tag: noindex, nofollow,
+      noarchive`. Entrypoint middlewares run before each router's own
+      middlewares, so existing headers/basicauth/forwardauth are
+      unchanged. Editing `dynamic/noindex.yml` hot-reloads; changing the
+      entrypoint flags needs `docker compose up -d` (a few seconds of
+      downtime). Also applies to `go.mikemurphy.ai` (shares the Shlink
+      router) — harmless, it only serves redirects. Don't also block these
+      hosts in robots.txt: Google has to crawl a page to see the noindex.
+
 ### Operational hygiene
 
 - [x] Pin floating image tags to specific versions, so `maintain.sh`'s

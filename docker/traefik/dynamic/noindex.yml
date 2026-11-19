@@ -1,0 +1,9 @@
+# Applied to every router on the websecure entrypoint (see docker-compose.yml).
+# imurph.com is for VPS tools only, so nothing behind Traefik should be in search results.
+# This file is hot-reloaded by Traefik's file provider; edits need no restart.
+http:
+  middlewares:
+    noindex:
+      headers:
+        customResponseHeaders:
+          X-Robots-Tag: "noindex, nofollow, noarchive"
