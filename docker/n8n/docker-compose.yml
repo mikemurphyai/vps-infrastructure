@@ -1,6 +1,6 @@
 services:
   n8n:
-    image: "docker.n8n.io/n8nio/n8n:2.44.6"
+    image: "docker.n8n.io/n8nio/n8n:3.5.5"
     restart: always
     environment:
       - N8N_HOST=${SUBDOMAIN}.${DOMAIN_NAME}
@@ -18,6 +18,9 @@ services:
       - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
       - N8N_GIT_NODE_DISABLE_BARE_REPOS=true
       - N8N_INSTANCE_AI_SEARXNG_URL=http://searxng:8080
+      # n8n v3 migration (2026-12-09): keep the 2.x behavior for these changed defaults
+      - N8N_RUNNERS_TASK_TIMEOUT=300
+      - N8N_UNVERIFIED_PACKAGES_ENABLED=true
     volumes:
       - n8n_data:/home/node/.n8n
       - /local-files:/files

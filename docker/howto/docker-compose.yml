@@ -1,6 +1,6 @@
 services:
   howto:
-    image: nginx:1.28.3-alpine
+    image: nginx:1.30.8-alpine
     restart: unless-stopped
     read_only: true
     security_opt:

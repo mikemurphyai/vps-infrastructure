@@ -15,14 +15,15 @@ here but isn't deployed yet, treat it as a documented-but-pending service.
 
 ## 1. Project Overview
 
-- **Reverse proxy:** Traefik v2.11 (`docker/traefik/`) — owns ports 80/443,
+- **Reverse proxy:** Traefik v3.8.1 (`docker/traefik/`) — owns ports 80/443,
   handles Let's Encrypt via TLS-ALPN-01 / DNS challenge (Cloudflare), and
   routes all public subdomains under `imurph.com`.
 - **Shared network:** every service joins the external Docker network
   `app-net` so containers can resolve each other by container name.
-- **n8n AI Assistant:** n8n uses an internal, self-hosted sandbox for code
-  execution and an internal SearXNG instance for web search. Neither service
-  publishes a host port; n8n reaches both by Docker DNS over `app-net`.
+- **n8n AI Assistant:** n8n uses an internal SearXNG instance for web search,
+  reached by Docker DNS over `app-net` with no host port. The self-hosted
+  code-execution sandbox was decommissioned on 2026-12-09 (it was never
+  connected to n8n; see §3).
 - **Public vs. internal:** public services get Traefik labels and a
   `*.imurph.com` subdomain; internal-only services (e.g. Ollama) are
   reachable only on `app-net` or bound to the host's Tailscale IP
@@ -60,7 +61,8 @@ vps-infrastructure/
     │   ├── docker-compose.yml
     │   └── backup_n8n.sh         # n8n_data volume backup (local + offsite via rclone → NAS, see §7)
     ├── n8n-sandbox/
-    │   └── docker-compose.yml    # Internal n8n AI Assistant sandbox API + Docker-in-Docker runner
+    │   ├── docker-compose.yml    # DECOMMISSIONED 2026-12-09 — kept only so the stack can be re-created
+    │   └── .maintenance-ignore   # stops maintain.sh from starting it again
     ├── searxng/
     │   ├── docker-compose.yml    # Internal search backend for the n8n AI Assistant
     │   └── searxng-settings.yml  # Enables the JSON response format required by n8n
@@ -103,8 +105,6 @@ Traefik and never bind a host port directly.
 | Directus | — (Traefik only) | 8055 | Public via `cms.imurph.com` (2026-07-22, was Tailscale-only) |
 | Excalidraw | — (Traefik only) | 80 | Public via `${SUBDOMAIN}.${DOMAIN_NAME}` |
 | n8n | — (Traefik only) | 5678 | Public via `flow.imurph.com` |
-| n8n Sandbox API | — (internal only) | 8080, 9090 | `app-net` only, no host binding |
-| n8n Sandbox Runner | — (internal only) | 8080, 9091 | `app-net` only, privileged Docker-in-Docker |
 | SearXNG | — (internal only) | 8080 | `app-net` only, no host binding |
 | cv-rag Streamlit | — (Traefik only) | 8501 | Public via `chat.imurph.com` |
 | Shlink | — (Traefik only) | 8080 | Public via `${SUBDOMAIN}.imurph.com` + short domain |
@@ -123,45 +123,44 @@ Traefik and never bind a host port directly.
 
 ### n8n AI Assistant services
 
-The AI Assistant depends on two private stacks. Both are attached to
-`app-net`, and neither has a `ports:` mapping or Traefik labels.
+The AI Assistant uses one private stack, SearXNG, attached to `app-net` with
+no `ports:` mapping or Traefik labels.
 
 | Component | Internal URL | Authentication | Purpose |
 |---|---|---|---|
-| Sandbox API | `http://sandbox-api:8080` | API key from `/docker/n8n-sandbox/.env` | Accepts code-execution requests from n8n |
-| Sandbox runner | `http://sandbox-runner-1:8080` | Mutual TLS plus runner credentials | Runs isolated workloads inside privileged Docker-in-Docker |
 | SearXNG | `http://searxng:8080` | No n8n API key required | Provides web search through its JSON API |
 
-The sandbox stack contains three Compose services:
+SearXNG's private server secret lives in `/docker/searxng/.env`; it is not
+the API key requested by n8n. The SearXNG credential in n8n needs only the
+API URL `http://searxng:8080`, and `docker/n8n/docker-compose.yml` also
+supplies that URL through `N8N_INSTANCE_AI_SEARXNG_URL`.
 
-- `sandbox-certs` runs once to generate the mutual-TLS certificates.
-- `sandbox-api` is the control plane n8n connects to.
-- `sandbox-runner-1` is the privileged Docker-in-Docker worker.
-
-Sandbox credentials are generated only on the VPS in
-`/docker/n8n-sandbox/.env`. SearXNG's private server secret lives in
-`/docker/searxng/.env`; it is not the API key requested by n8n. The SearXNG
-credential in n8n needs only the API URL `http://searxng:8080`, and
-`docker/n8n/docker-compose.yml` also supplies that URL through
-`N8N_INSTANCE_AI_SEARXNG_URL`.
-
-From the VPS, verify both services from the same network context n8n uses:
+From the VPS, verify it from the same network context n8n uses:
 
 ```bash
-docker exec n8n-n8n-1 wget -qO- http://sandbox-api:8080/healthz
 docker exec n8n-n8n-1 wget -qO- 'http://searxng:8080/search?q=n8n&format=json'
 ```
 
-The expected sandbox response is `{"status":"ok"}`. The SearXNG response
-should be JSON containing a non-empty `results` array. Individual upstream
-search engines may occasionally return rate-limit or CAPTCHA errors; SearXNG
-continues using the engines that remain available.
+The response should be JSON containing a non-empty `results` array.
+Individual upstream search engines may occasionally return rate-limit or
+CAPTCHA errors; SearXNG continues using the engines that remain available.
+Since 2026.12.x the OpenStreetMap engine refuses to load until
+`general.contact_url` is set in `searxng-settings.yml`, so map results are
+off until a contact URL is chosen; web search is unaffected.
 
-> `sandbox-runner-1` runs with `privileged: true`. Treat it as equivalent to
-> root access on the host and never expose it publicly. n8n currently
-> positions its self-hosted sandbox for development and testing and recommends
-> Daytona for production workloads; see the
-> [n8n AI Assistant setup guide](https://docs.n8n.io/deploy/host-n8n/configure-n8n/set-up-ai-assistant).
+**n8n sandbox (decommissioned 2026-12-09).** The self-hosted code-execution
+sandbox (`n8n-sandbox-service` 1.1.1: a one-shot `sandbox-certs` job, the
+`sandbox-api` control plane and a **privileged** Docker-in-Docker
+`sandbox-runner-1`) ran from 2026-08-23 but was never connected to n8n: none
+of `N8N_INSTANCE_AI_SANDBOX_ENABLED`, `N8N_SANDBOX_SERVICE_URL` or
+`N8N_AGENTS_AI_SANDBOX_ENABLED` was set, and its containers logged nothing.
+Removed its containers, the `n8n-sandbox_sandbox-tls` volume and its images.
+`/docker/n8n-sandbox` (compose file + `.env` with its API keys) is kept, with
+a `.maintenance-ignore` marker so `maintain.sh` doesn't start it again. To
+bring it back, read the current
+[n8n-sandbox-service](https://github.com/n8n-io/n8n-sandbox-service) Linux
+quickstart first (it is far past 1.1.1), then set the n8n variables above.
+Treat the privileged runner as root on the host.
 
 ### Podcast Asset Finder
 
@@ -195,7 +194,6 @@ mostly just the compose file + `.env`).
 | Traefik | `traefik_data` (external) | `/letsencrypt` | ACME certs |
 | n8n | `n8n_data` (external) | `/home/node/.n8n` | Workflows, credentials, DB — backed up by `backup_n8n.sh` |
 | n8n | bind mount `/local-files` | `/files` | Host-shared files dir |
-| n8n Sandbox | `n8n-sandbox_sandbox-tls` (compose-managed) | `/tls` | Mutual-TLS certificates for the sandbox API and runner |
 | Ollama | `ollama_models` (external) | `/root/.ollama` | Pulled model weights |
 | Open WebUI | `open_webui_data` (external) | `/app/backend/data` | Chat history, users |
 | Directus | `directus_db_data` (external) | `/var/lib/postgresql/data` | Postgres data dir |
@@ -692,6 +690,7 @@ on the VPS:
       domain still returns its expected status and security headers
       post-upgrade. Traefik now pinned the same way as the other
       minor-version-pinned images (`:v3.7`, floating patch releases).
+      *(Since 2026-12-09 pinned to an exact patch, `v3.8.1`.)*
 - [x] `docker/directus/docker-compose.yml` in this repo had drifted from
       the VPS: the live version has `CORS_ENABLED`, `CORS_ORIGIN`,
       `CORS_METHODS`, `CORS_ALLOWED_HEADERS`, and three `MCP_OAUTH_*` env
@@ -858,11 +857,90 @@ on the VPS:
       publicly. Removed the vulnerable 5.1.5 image. **Rollback:** compose
       image → `shlink-local:5.1.7-php8.5.12` (still on the VPS) and
       `docker compose up -d --no-deps shlink`.
-- [ ] After a week on 5.1.8 (~2026-10-29), remove the `shlink-local` image
-      and `/root/build/shlink-5.1.7` from the VPS.
-- [ ] Shlink web client is running `shlinkio/shlink-web-client:stable`
-      but the compose file pins `4.8.0` — reconcile on next redeploy
-      (static nginx app, not affected by PHP2Shell).
+- [ ] Remove `/root/build/shlink-5.1.7` from the VPS (the `shlink-local`
+      image itself was pruned on 2026-12-09).
+- [x] ~~Shlink web client is running `:stable` but the compose file pins
+      `4.8.0`~~ — reconciled 2026-12-09: compose pins `4.9.1` and the
+      container runs it.
+- [x] **Health check + update round** (2026-12-09, after ~6 weeks
+      untouched). Host healthy beforehand (25 days up, 54% disk, no failed
+      units, no OOM kills or restarts, all certs valid to 2027). Upgraded,
+      each pinned to an exact version:
+
+      | App | Before | After | Notes |
+      |---|---|---|---|
+      | Uptime Kuma | 2.5.6 | 2.5.13 | patch |
+      | Shlink / web client | 5.1.8 / 4.8.0 | 5.1.9 / 4.9.1 | |
+      | nginx (zine, howto) | 1.28.3-alpine | 1.30.8-alpine | 1.28 line is EOL |
+      | Ollama | 0.32.1 | 0.40.21 | all 4 models intact |
+      | Directus | 12.5.1 | 12.7.0 | migrations clean; 12.6 removed old AI-assistant models |
+      | Open WebUI | digest (~0.10.2) | `v0.14.0` | 19 Alembic migrations; instance has 0 chats |
+      | n8n | 2.46.6 | **3.5.5** | via 2.50.8 — see next entry |
+      | Traefik | `v3.7` (3.7.20) | `v3.8.1` | 3.8 changes are Kubernetes-only for us |
+      | SearXNG | digest (2026.8.22) | `2026.12.6-410179429` | |
+      | Excalidraw | `:latest` | pinned by digest | upstream only publishes `latest` (same build, 2026-05-06) |
+
+      Also applied the 5 pending apt updates (nftables, qemu-guest-agent,
+      libpopt0, Tailscale 1.104.7 → 1.106.4) and rebooted for libc6/dbus,
+      which also activated kernel 6.8.0-155. Pruned ~16 GB of superseded
+      images and build cache. Cold backups taken before each data-bearing
+      upgrade are in `/root/backups/20261209-104406/` on the VPS (Directus
+      `pg_dump`, Open WebUI data, n8n data before and after the workflow
+      fixes, Traefik `acme.json`); old compose files sit next to each live
+      one as `docker-compose.yml.bak-*`.
+- [x] **Upgraded n8n 2.46.6 → 2.50.8 → 3.5.5** (2026-12-09). The v3
+      migration report was empty (never generated), so all 48 workflows
+      were scanned directly against the
+      [v3.0 breaking changes](https://docs.n8n.io/changelog/v30-breaking-changes/).
+      Four *active* workflows would have failed to activate on v3 and were
+      fixed on 2.50.8 first (CLI `export:workflow` → edit →
+      `import:workflow --separate` → `publish:workflow`; originals kept in
+      `/root/n8n-v3-migration/original/` on the VPS):
+      - Both "Surprise Me – Telegram Random Content Bot" copies: legacy
+        Function → Code node, same code with `$input.item` →
+        `$input.first()`.
+      - "Telegram Echo": empty, unconnected Function node → pass-through
+        Code node.
+      - "CV-RAG #2: Query-Pipeline": AI Agent 1.7 → 3.1 (same prompt, tool
+        and gpt-4.1-mini). Tested through the Streamlit webhook on 2.50.8
+        and again on 3.5.5.
+      The Slack credential already had its signing secret; DMARC
+      attachments are far below the new Compression-node limits. Added
+      `N8N_RUNNERS_TASK_TIMEOUT=300` and `N8N_UNVERIFIED_PACKAGES_ENABLED=true`
+      to the compose file to keep 2.x behavior (Code-node limit; Tavily,
+      Plaid and Supadata community nodes). On first start v3 renamed
+      `~/.n8n/binaryData` → `~/.n8n/storage` (backup script unaffected —
+      it copies the whole volume). All 10 active workflows re-activated;
+      `check_image_update.sh` needs no change for 3.x.
+      **Rollback:** restore `n8n_data-2.50.8-fixed-pre-v3.tgz` into
+      `n8n_data` and swap the compose file back from
+      `docker-compose.yml.bak-pre-v3-20261209` (v2 can't read the
+      migrated DB, so the restore is required).
+- [x] **Disabled the Traefik API/dashboard** (2026-12-09) — removed
+      `--api=true` and `--api.insecure=true`. Port 8080 was never published
+      and no router used `api@internal`, but any container on `app-net`
+      could read the full routing config unauthenticated. Nothing depended
+      on it: `maintain.sh` doesn't call it, and every Uptime Kuma monitor
+      checks the apps directly. If a dashboard is ever wanted, put it on
+      its own subdomain behind auth.
+- [x] **Removed orphaned data** (2026-12-09) — two anonymous Postgres
+      volumes left by the 2026-10-26 Directus A/B rehearsal (stale copies
+      of the live DB as of 13:15 that day, verified by starting a
+      throwaway Postgres on a copy of each); the never-used
+      `open-webui_open-webui_data` volume from a 2026-05-17 install (0
+      users/chats, 1.1 GB of cache); and the stopped zine backup container
+      (its 52 KB folder archived to
+      `/root/backups/zine.backup-20261002-133649.tgz`).
+- [ ] n8n v3 follow-ups: send "surprise me" to the Telegram bot to confirm
+      the converted Code node end to end; deactivate one of the two
+      identical "Surprise Me" workflows (both are on the same bot, which
+      only delivers to one webhook); the *inactive* "Monthly Bank
+      Reconciliation" still has 4 legacy Function nodes and will fail if
+      re-enabled until they're converted.
+- [ ] After ~2026-12-23, if all is well: delete
+      `/root/backups/20261209-104406/`, the `docker-compose.yml.bak-*`
+      files from 2026-12-09, `/root/n8n-v3-migration/`, and the
+      `docker.n8n.io/n8nio/n8n:2.50.8` image.
 - [ ] Decide whether to build a simple deploy step (e.g., a script that
       `git pull`s this repo on the VPS and re-applies any changed compose
       file) so editing this repo actually updates the server, instead of
