@@ -1,6 +1,6 @@
 services:
   shlink:
-    image: shlinkio/shlink:5.1.8
+    image: shlinkio/shlink:5.1.9
     restart: unless-stopped
     labels:
       - traefik.enable=true
@@ -27,7 +27,7 @@ services:
       - app-net
 
   shlink-web-client:
-    image: shlinkio/shlink-web-client:4.8.0
+    image: shlinkio/shlink-web-client:4.9.1
     restart: unless-stopped
     labels:
       - traefik.enable=true
